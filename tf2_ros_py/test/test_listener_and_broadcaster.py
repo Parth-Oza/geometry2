@@ -27,6 +27,9 @@
 # POSSIBILITY OF SUCH DAMAGE.
 
 
+import threading
+import time
+
 from geometry_msgs.msg import TransformStamped
 import pytest
 import rclpy
@@ -253,3 +256,121 @@ class TestBroadcasterAndListener:
         assert listened_second_tf.header.stamp.nanosec == 500000000
 
         compare_transforms(received_tf=listened_second_tf, expected_tf=broadcasted_second_tf)
+
+
+@pytest.mark.parametrize('listener_class', [TransformListener, StaticTransformListener])
+def test_spin_thread_exits_cleanly_on_shutdown(listener_class, monkeypatch):
+    uncaught = []
+    monkeypatch.setattr(threading, 'excepthook', lambda args: uncaught.append(args.exc_type))
+
+    rclpy.init()
+    try:
+        node = rclpy.create_node('test_spin_thread_shutdown')
+        listener = listener_class(buffer=Buffer(), node=node, spin_thread=True)
+        # Let the dedicated thread enter spin() before shutting down
+        deadline = time.monotonic() + 5.0
+        while node not in listener.executor.get_nodes() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.2)
+    finally:
+        rclpy.shutdown()
+    listener.dedicated_listener_thread.join(timeout=5.0)
+
+    assert not listener.dedicated_listener_thread.is_alive()
+    assert uncaught == []
+
+
+@pytest.mark.parametrize('listener_class', [TransformListener, StaticTransformListener])
+def test_spin_thread_uses_node_context(listener_class):
+    # The default context is never initialized here, only the node's own one
+    context = rclpy.Context()
+    rclpy.init(context=context)
+    try:
+        node = rclpy.create_node('test_spin_thread_context', context=context)
+        buffer = Buffer()
+        listener = listener_class(buffer=buffer, node=node, spin_thread=True)
+        assert listener.executor.context is context
+
+        broadcaster = StaticTransformBroadcaster(node)
+        broadcaster.sendTransform(build_transform('foo', 'bar', rclpy.time.Time().to_msg()))
+        deadline = time.monotonic() + 5.0
+        while (not buffer.can_transform('foo', 'bar', rclpy.time.Time())
+               and time.monotonic() < deadline):
+            time.sleep(0.01)
+        assert buffer.can_transform('foo', 'bar', rclpy.time.Time())
+    finally:
+        rclpy.shutdown(context=context)
+    # Shutting down the node's context stops the spin thread
+    listener.dedicated_listener_thread.join(timeout=5.0)
+    assert not listener.dedicated_listener_thread.is_alive()
+
+
+def test_static_broadcaster_keeps_frames_of_a_reused_message():
+    # A message reused for the next frame must not change the frames already sent:
+    # a node that starts later has to receive both, each with the values it was sent with.
+    # Its own context, so the listeners of the test class never see these messages.
+    context = rclpy.Context()
+    rclpy.init(context=context)
+    try:
+        node = rclpy.create_node('test_static_broadcaster_reused_message', context=context)
+        executor = rclpy.executors.SingleThreadedExecutor(context=context)
+        executor.add_node(node)
+
+        broadcaster = StaticTransformBroadcaster(node)
+        transform = build_transform(
+            target_frame='base', source_frame='camera',
+            stamp=rclpy.time.Time(seconds=1).to_msg(), translation_x=1.0)
+        broadcaster.sendTransform(transform)
+        transform.child_frame_id = 'lidar'
+        transform.transform.translation.x = 2.0
+        broadcaster.sendTransform(transform)
+
+        late_buffer = Buffer()
+        StaticTransformListener(buffer=late_buffer, node=node, spin_thread=False)
+        deadline = time.monotonic() + 5.0
+        while (not late_buffer.can_transform('base', 'lidar', rclpy.time.Time())
+               and time.monotonic() < deadline):
+            executor.spin_once(timeout_sec=0.05)
+
+        assert late_buffer.can_transform('base', 'lidar', rclpy.time.Time())
+        assert late_buffer.can_transform('base', 'camera', rclpy.time.Time())
+        camera = late_buffer.lookup_transform('base', 'camera', rclpy.time.Time())
+        lidar = late_buffer.lookup_transform('base', 'lidar', rclpy.time.Time())
+        assert camera.transform.translation.x == 1.0
+        assert lidar.transform.translation.x == 2.0
+    finally:
+        rclpy.shutdown(context=context)
+
+
+@pytest.mark.parametrize('listener_class', [TransformListener, StaticTransformListener])
+def test_spin_thread_keeps_receiving_when_node_is_spun_elsewhere(listener_class):
+    context = rclpy.Context()
+    rclpy.init(context=context)
+    try:
+        # The remapping only exists on this node, and the listener has to follow it
+        node = rclpy.create_node(
+            'test_spin_thread_other_executor', context=context,
+            cli_args=['--ros-args', '-r', '/tf_static:=/remapped_tf_static'])
+        buffer = Buffer()
+        listener = listener_class(buffer=buffer, node=node, spin_thread=True)
+        deadline = time.monotonic() + 5.0
+        while node not in listener.executor.get_nodes() and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        # Adding the node to another executor takes it away from the listener's one
+        executor = rclpy.executors.SingleThreadedExecutor(context=context)
+        executor.add_node(node)
+        executor.spin_once(timeout_sec=0.0)
+        executor.remove_node(node)
+
+        broadcaster = StaticTransformBroadcaster(node)
+        broadcaster.sendTransform(build_transform('foo', 'bar', rclpy.time.Time().to_msg()))
+        deadline = time.monotonic() + 5.0
+        while (not buffer.can_transform('foo', 'bar', rclpy.time.Time())
+               and time.monotonic() < deadline):
+            time.sleep(0.01)
+        assert buffer.can_transform('foo', 'bar', rclpy.time.Time())
+    finally:
+        rclpy.shutdown(context=context)
+    listener.dedicated_listener_thread.join(timeout=5.0)
+    assert not listener.dedicated_listener_thread.is_alive()

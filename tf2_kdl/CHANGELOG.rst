@@ -2,6 +2,21 @@
 Changelog for package tf2_kdl
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.47.0 (2026-12-09)
+-------------------
+* Remove unused ROS 1 launch files (`#1018 <https://github.com/ros2/geometry2/issues/1018>`_)
+* Contributors: Alejandro Hernández Cordero
+
+0.46.5 (2026-10-23)
+-------------------
+* Delete old-style ament_export_include_directories() and ament_export_libraries() calls (`#996 <https://github.com/ros2/geometry2//issues/996>`_)
+* Contributors: Francois Gonothi Toure
+
+0.46.4 (2026-09-15)
+-------------------
+* granular rclcpp/rclcpp.hpp and include what you use (`#984 <https://github.com/ros2/geometry2/issues/984>`_)
+* Contributors: Alejandro Hernández Cordero
+
 0.46.3 (2026-07-28)
 -------------------
 
