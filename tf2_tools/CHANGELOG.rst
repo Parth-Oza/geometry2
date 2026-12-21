@@ -2,6 +2,17 @@
 Changelog for package tf2_tools
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.47.0 (2026-12-09)
+-------------------
+
+0.46.5 (2026-10-23)
+-------------------
+* Use the SPDX identifier Apache-2.0 in license declarations (`#993 <https://github.com/ros2/geometry2//issues/993>`_)
+* Contributors: Michael Carroll
+
+0.46.4 (2026-09-15)
+-------------------
+
 0.46.3 (2026-07-28)
 -------------------
 

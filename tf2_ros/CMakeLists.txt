@@ -16,6 +16,7 @@ find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(rcpputils REQUIRED)
+find_package(rcutils REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_msgs REQUIRED)
 
@@ -57,6 +58,7 @@ target_link_libraries(buffer_server PRIVATE
   ament_cmake_ros_core::ament_ros_defaults
   ${PROJECT_NAME}
   rclcpp::rclcpp
+  tf2::tf2
 )
 
 add_library(static_transform_broadcaster_node SHARED
@@ -69,6 +71,7 @@ target_include_directories(static_transform_broadcaster_node PUBLIC
 target_link_libraries(static_transform_broadcaster_node PUBLIC
   ${PROJECT_NAME}
   geometry_msgs::geometry_msgs
+  rcl_interfaces::rcl_interfaces
   rclcpp::rclcpp
   tf2_msgs::tf2_msgs)
 target_link_libraries(static_transform_broadcaster_node PRIVATE
@@ -84,6 +87,7 @@ target_link_libraries(static_transform_publisher PRIVATE
   ament_cmake_ros_core::ament_ros_defaults
   ${PROJECT_NAME}
   rclcpp::rclcpp
+  rcutils::rcutils
   static_transform_broadcaster_node
   tf2::tf2
 )
@@ -94,7 +98,9 @@ add_executable(tf2_echo
 target_link_libraries(tf2_echo PRIVATE
   ament_cmake_ros_core::ament_ros_defaults
   ${PROJECT_NAME}
+  geometry_msgs::geometry_msgs
   rclcpp::rclcpp
+  tf2::tf2
 )
 
 add_executable(tf2_monitor
@@ -104,6 +110,7 @@ target_link_libraries(tf2_monitor PRIVATE
   ament_cmake_ros_core::ament_ros_defaults
   ${PROJECT_NAME}
   rclcpp::rclcpp
+  tf2::tf2
   tf2_msgs::tf2_msgs
 )
 
@@ -135,13 +142,11 @@ install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
 
 # Tests
 if(BUILD_TESTING)
-  find_package(ament_cmake_cppcheck REQUIRED)
   find_package(ament_cmake_cpplint REQUIRED)
   find_package(ament_cmake_lint_cmake REQUIRED)
   find_package(ament_cmake_uncrustify REQUIRED)
   find_package(rosgraph_msgs REQUIRED)
 
-  ament_cppcheck(LANGUAGE "c++")
   ament_cpplint()
   ament_lint_cmake()
   ament_uncrustify(LANGUAGE "c++")
@@ -196,6 +201,16 @@ if(BUILD_TESTING)
     #   rclcpp::rclcpp
   )
 
+  ament_add_ros_isolated_gtest(${PROJECT_NAME}_test_transform_listener_context
+    test/test_transform_listener_context.cpp)
+  target_link_libraries(${PROJECT_NAME}_test_transform_listener_context
+    ament_cmake_ros_core::ament_ros_defaults
+    ${PROJECT_NAME}
+    # Used, but not linked to test tf2_ros's exports:
+    #   geometry_msgs::geometry_msgs
+    #   rclcpp::rclcpp
+  )
+
   ament_add_ros_isolated_gtest(${PROJECT_NAME}_test_static_transform_broadcaster test/test_static_transform_broadcaster.cpp)
   target_link_libraries(${PROJECT_NAME}_test_static_transform_broadcaster
     ament_cmake_ros_core::ament_ros_defaults
@@ -241,10 +256,6 @@ if(BUILD_TESTING)
   )
 
 endif()
-
-# Export old-style CMake variables
-ament_export_include_directories("include/${PROJECT_NAME}")
-ament_export_libraries(${PROJECT_NAME})
 
 # Export modern CMake targets
 ament_export_targets(export_${PROJECT_NAME})

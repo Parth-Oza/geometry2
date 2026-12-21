@@ -1,6 +1,6 @@
 <package format="2">
   <name>test_tf2</name>
-  <version>0.46.3</version>
+  <version>0.47.0</version>
   <description>
     tf2 unit tests
   </description>
@@ -34,6 +34,8 @@
   <test_depend>launch_ros</test_depend>
   <test_depend>launch_testing_ament_cmake</test_depend>
   <test_depend>launch_testing_ros</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>tf2_kdl_py</test_depend>
   <test_depend>tf2_ros_py</test_depend>
 
   <export>

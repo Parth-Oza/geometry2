@@ -2,6 +2,23 @@
 Changelog for package tf2_bullet
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+0.47.0 (2026-12-09)
+-------------------
+* Remove custom ament_cppcheck usage. (`#1005 <https://github.com/ros2/geometry2/issues/1005>`_)
+  ament_cppcheck has been effectively dead since 2022, when it was disabled for
+  the 2.x versions having very long scan times.  We haven't seemed to miss it
+  in the intervening 4 years, so I think it is time to stop using it at all.
+  Remove the custom ament_cppcheck setup in this repository.
+* Contributors: Chris Lalancette
+
+0.46.5 (2026-10-23)
+-------------------
+
+0.46.4 (2026-09-15)
+-------------------
+* granular rclcpp/rclcpp.hpp and include what you use (`#984 <https://github.com/ros2/geometry2/issues/984>`_)
+* Contributors: Alejandro Hernández Cordero
+
 0.46.3 (2026-07-28)
 -------------------
 

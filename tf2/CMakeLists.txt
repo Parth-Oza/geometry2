@@ -21,7 +21,8 @@ add_library(tf2
   src/convert.cpp
   src/exceptions.cpp
   src/static_cache.cpp
-  src/time.cpp)
+  src/time.cpp
+  src/utils.cpp)
 target_include_directories(tf2 PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
   "$<INSTALL_INTERFACE:include/${PROJECT_NAME}>")
@@ -48,7 +49,6 @@ install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_cmake_google_benchmark REQUIRED)
   find_package(ament_cmake_copyright REQUIRED)
-  find_package(ament_cmake_cppcheck REQUIRED)
   find_package(ament_cmake_cpplint REQUIRED)
   find_package(ament_cmake_lint_cmake REQUIRED)
   find_package(ament_cmake_uncrustify REQUIRED)
@@ -74,10 +74,6 @@ if(BUILD_TESTING)
   )
 
   ament_copyright(EXCLUDE ${_linter_excludes})
-  ament_cppcheck(
-    EXCLUDE ${_linter_excludes}
-    LANGUAGE c++
-  )
   ament_cpplint(EXCLUDE ${_linter_excludes})
   ament_lint_cmake()
   ament_uncrustify(
@@ -131,10 +127,6 @@ if(BUILD_TESTING)
 endif()
 
 ament_export_dependencies(geometry_msgs rosidl_runtime_cpp)
-
-# Export old-style CMake variables
-ament_export_include_directories("include/${PROJECT_NAME}")
-ament_export_libraries(tf2)
 
 # Export modern CMake targets
 ament_export_targets(export_tf2)

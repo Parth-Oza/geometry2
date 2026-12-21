@@ -28,7 +28,12 @@
  */
 
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -36,9 +41,13 @@
 
 #include "gtest/gtest.h"
 
+#include "geometry_msgs/msg/point_stamped.hpp"
+#include "geometry_msgs/msg/transform_stamped.hpp"
+
 #include "message_filters/subscriber.hpp"
-#include "message_filters/simple_filter.hpp"
-#include "message_filters/message_traits.hpp"
+
+#include "tf2/buffer_core.hpp"
+#include "tf2/time.hpp"
 
 #include "tf2_ros/buffer.hpp"
 #include "tf2_ros/create_timer_ros.hpp"
@@ -46,9 +55,17 @@
 #include "tf2_ros/static_transform_broadcaster.hpp"
 #include "tf2_ros/transform_listener.hpp"
 
-#include "rclcpp/rclcpp.hpp"
-#include "geometry_msgs/msg/point_stamped.hpp"
-#include "geometry_msgs/msg/transform_stamped.hpp"
+#include "rclcpp/clock.hpp"
+#include "rclcpp/duration.hpp"
+#include "rclcpp/executors/single_threaded_executor.hpp"
+#include "rclcpp/node.hpp"
+#include "rclcpp/node_interfaces/node_clock_interface.hpp"
+#include "rclcpp/node_interfaces/node_interfaces.hpp"
+#include "rclcpp/node_interfaces/node_logging_interface.hpp"
+#include "rclcpp/publisher.hpp"
+#include "rclcpp/qos.hpp"
+#include "rclcpp/time.hpp"
+#include "rclcpp/utilities.hpp"
 
 class CallbackBeforeWaitReturnsBuffer : public tf2_ros::Buffer
 {
@@ -85,6 +102,36 @@ public:
   }
 
   std::atomic<size_t> cancel_count {0u};
+};
+
+class ClearBeforeWaitReturnsBuffer : public tf2_ros::Buffer
+{
+public:
+  using tf2_ros::Buffer::Buffer;
+
+  tf2_ros::TransformStampedFuture waitForTransform(
+    const std::string & target_frame,
+    const std::string & source_frame,
+    const tf2::TimePoint & time,
+    const tf2::Duration & timeout,
+    tf2_ros::TransformReadyCallback callback) override
+  {
+    auto future = tf2_ros::Buffer::waitForTransform(
+      target_frame, source_frame, time, timeout, callback);
+    pending_handle = future.getHandle();
+    clear_filter();
+    return future;
+  }
+
+  void cancel(const tf2_ros::TransformStampedFuture & future) override
+  {
+    cancelled_handles.push_back(future.getHandle());
+    tf2_ros::Buffer::cancel(future);
+  }
+
+  std::function<void()> clear_filter;
+  tf2::TransformableRequestHandle pending_handle {0u};
+  std::vector<tf2::TransformableRequestHandle> cancelled_handles;
 };
 
 std::atomic<uint8_t> filter_callback_fired = 0;
@@ -195,6 +242,32 @@ TEST(tf2_ros_message_filter, callback_before_wait_returns_does_not_leave_stale_f
 
   filter.clear();
   EXPECT_EQ(0u, buffer.cancel_count.load());
+}
+
+TEST(tf2_ros_message_filter, clear_before_wait_returns_cancels_pending_request)
+{
+  auto node = rclcpp::Node::make_shared("test_message_filter_clear_race");
+  auto clock = std::make_shared<rclcpp::Clock>(RCL_SYSTEM_TIME);
+  ClearBeforeWaitReturnsBuffer buffer(
+    clock, tf2::Duration(tf2::BUFFER_CORE_DEFAULT_CACHE_TIME), *node);
+  buffer.setCreateTimerInterface(std::make_shared<tf2_ros::CreateTimerROS>(*node));
+  tf2_ros::MessageFilter<
+    geometry_msgs::msg::PointStamped,
+    ClearBeforeWaitReturnsBuffer> filter(buffer, "map", 10, *node);
+  buffer.clear_filter = [&filter]() {filter.clear();};
+
+  auto point = std::make_shared<geometry_msgs::msg::PointStamped>();
+  point->header.frame_id = "base";
+  point->header.stamp = clock->now();
+  filter.add(point);
+
+  ASSERT_NE(0u, buffer.pending_handle);
+  ASSERT_EQ(1u, buffer.cancelled_handles.size());
+  EXPECT_EQ(buffer.pending_handle, buffer.cancelled_handles[0]);
+
+  // The request is not cancelled again
+  filter.clear();
+  EXPECT_EQ(1u, buffer.cancelled_handles.size());
 }
 
 TEST(tf2_ros_message_filter, multiple_frames_and_time_tolerance)

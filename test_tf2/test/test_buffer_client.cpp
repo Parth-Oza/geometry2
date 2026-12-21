@@ -36,7 +36,9 @@
 *********************************************************************/
 #include <gtest/gtest.h>
 
-#include <rclcpp/rclcpp.hpp>
+#include <rclcpp/logging.hpp>
+#include <rclcpp/node.hpp>
+#include <rclcpp/utilities.hpp>
 #include <tf2_bullet/tf2_bullet.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2_kdl/tf2_kdl.hpp>
@@ -47,6 +49,8 @@
 #include <memory>
 #include <thread>
 
+#include "executor_spinner.hpp"
+
 static const double EPS = 1e-3;
 
 TEST(tf2_ros, buffer_client)
@@ -56,17 +60,9 @@ TEST(tf2_ros, buffer_client)
     node,
     "tf_action");
 
-  rclcpp::executors::SingleThreadedExecutor executor;
-
-  executor.add_node(node);
-
   std::cout << "FOOO" << std::endl;
 
-  // Start spinning in a thread
-  std::thread spin_thread = std::thread(
-    [&executor]() {
-      executor.spin();
-    });
+  ExecutorSpinner spinner(node);
 
   //make sure that things are set up
   ASSERT_TRUE(client->waitForServer(std::chrono::seconds(4)));
@@ -92,9 +88,6 @@ TEST(tf2_ros, buffer_client)
     RCLCPP_ERROR(node->get_logger(), "Failed to transform: %s", ex.what());
     ASSERT_FALSE("Should not get here");
   }
-  executor.cancel();
-  spin_thread.join();
-  node.reset();
 }
 
 TEST(tf2_ros, buffer_client_different_types)
@@ -104,15 +97,7 @@ TEST(tf2_ros, buffer_client_different_types)
     node,
     "tf_action");
 
-  rclcpp::executors::SingleThreadedExecutor executor;
-
-  executor.add_node(node);
-
-  // Start spinning in a thread
-  std::thread spin_thread = std::thread(
-    [&executor]() {
-      executor.spin();
-    });
+  ExecutorSpinner spinner(node);
 
   //make sure that things are set up
   ASSERT_TRUE(client->waitForServer(std::chrono::seconds(4)));
@@ -133,10 +118,6 @@ TEST(tf2_ros, buffer_client_different_types)
     RCLCPP_ERROR(node->get_logger(), "Failed to transform: %s", ex.what());
     ASSERT_FALSE("Should not get here");
   }
-  executor.cancel();
-  spin_thread.join();
-  node.reset();
-
 }
 
 int main(int argc, char ** argv)

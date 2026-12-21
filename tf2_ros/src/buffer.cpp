@@ -39,6 +39,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <variant>
 
 #include "rclcpp/create_service.hpp"
 #include "rclcpp/logger.hpp"
@@ -223,15 +224,32 @@ Buffer::waitForTransform(
     throw CreateTimerInterfaceException("timer interface not set before call to waitForTransform");
   }
 
-  auto promise = std::make_shared<std::promise<geometry_msgs::msg::TransformStamped>>();
+  // If cancel() releases the promise before it is satisfied, report that as a tf2 exception
+  // rather than std::future_error
+  using Promise = std::promise<geometry_msgs::msg::TransformStamped>;
+  std::shared_ptr<Promise> promise(new Promise(), [](Promise * p) {
+      try {
+        p->set_exception(
+          std::make_exception_ptr(tf2::TransformException("Wait for transform was cancelled")));
+      } catch (const std::future_error &) {
+        // already satisfied
+      }
+      delete p;
+    });
   TransformStampedFuture future(promise->get_future());
 
-  auto cb = [this, promise, callback, future](
-    tf2::TransformableRequestHandle request_handle, const std::string & target_frame,
-    const std::string & source_frame, tf2::TimePoint time, tf2::TransformableResult result)
+  auto fulfill = [promise](const TransformableRequestResult & result)
     {
-      (void) request_handle;
+      if (result.available) {
+        promise->set_value(result.transform);
+      } else {
+        promise->set_exception(std::make_exception_ptr(tf2::LookupException(result.error)));
+      }
+    };
 
+  auto cb = [this, fulfill, callback, future](
+    tf2::TransformableRequestHandle request_handle, const TransformableRequestResult & result)
+    {
       bool timeout_occurred = true;
       {
         std::lock_guard<std::mutex> lock(this->timer_to_request_map_mutex_);
@@ -251,16 +269,7 @@ Buffer::waitForTransform(
         return;
       }
 
-      if (result == tf2::TransformAvailable) {
-        geometry_msgs::msg::TransformStamped msg_stamped = this->lookupTransform(
-          target_frame, source_frame, time);
-        promise->set_value(msg_stamped);
-      } else {
-        promise->set_exception(
-          std::make_exception_ptr(
-            tf2::LookupException(
-              "Failed to transform from " + source_frame + " to " + target_frame)));
-      }
+      fulfill(result);
       callback(future);
     };
 
@@ -270,22 +279,16 @@ Buffer::waitForTransform(
     // the timer handle is inserted into timer_to_request_map_. Otherwise, it gets wrongly
     // discarded.
     std::lock_guard<std::mutex> lock(timer_to_request_map_mutex_);
-    auto handle = addTransformableRequest(cb, target_frame, source_frame, time);
-    future.setHandle(handle);
-    if (0 == handle) {
-      // Immediately transformable
-      geometry_msgs::msg::TransformStamped msg_stamped = lookupTransform(
-        target_frame, source_frame, time);
-      promise->set_value(msg_stamped);
-      call_callback = true;
-    } else if (0xffffffffffffffffULL == handle) {
-      // Never transformable
-      promise->set_exception(
-        std::make_exception_ptr(
-          tf2::LookupException(
-            "Failed to transform from " + source_frame + " to " + target_frame)));
+    auto request = addTransformableRequest(cb, target_frame, source_frame, time);
+    if (auto * result = std::get_if<TransformableRequestResult>(&request)) {
+      // Decided immediately.  For compatibility, the future's handle is 0 if the transform is
+      // available, and 0xffffffffffffffff if it never will be.
+      future.setHandle(result->available ? 0 : 0xffffffffffffffffULL);
+      fulfill(*result);
       call_callback = true;
     } else {
+      const auto handle = std::get<tf2::TransformableRequestHandle>(request);
+      future.setHandle(handle);
       auto timer_handle = timer_interface_->createTimer(
         clock_,
         timeout,
@@ -307,9 +310,13 @@ Buffer::cancel(const TransformStampedFuture & ts_future)
   cancelTransformableRequest(ts_future.getHandle());
 
   std::lock_guard<std::mutex> lock(timer_to_request_map_mutex_);
-  auto iter = timer_to_request_map_.find(ts_future.getHandle());
-  if (iter != timer_to_request_map_.end()) {
-    timer_to_request_map_.erase(iter);
+  // The map is keyed by timer handle, so search for the request handle among the values
+  for (auto it = timer_to_request_map_.begin(); it != timer_to_request_map_.end(); ++it) {
+    if (it->second == ts_future.getHandle()) {
+      timer_interface_->remove(it->first);
+      timer_to_request_map_.erase(it);
+      break;
+    }
   }
 }
 

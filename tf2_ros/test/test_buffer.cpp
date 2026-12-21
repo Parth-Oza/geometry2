@@ -28,16 +28,34 @@
  */
 
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <exception>
 #include <functional>
 #include <future>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 #include <unordered_map>
+#include <variant>
+#include <vector>
 
 #include "gtest/gtest.h"
 
-#include "rclcpp/rclcpp.hpp"
+#include "builtin_interfaces/msg/time.hpp"
+#include "geometry_msgs/msg/transform_stamped.hpp"
+#include "geometry_msgs/msg/velocity_stamped.hpp"
+
+#include "tf2/time.hpp"
+
+#include "rclcpp/clock.hpp"
+#include "rclcpp/duration.hpp"
+#include "rclcpp/node.hpp"
+#include "rclcpp/node_interfaces/node_base_interface.hpp"
+#include "rclcpp/node_interfaces/node_interfaces.hpp"
+#include "rclcpp/node_interfaces/node_timers_interface.hpp"
+#include "rclcpp/time.hpp"
+#include "rclcpp/utilities.hpp"
 
 #include "tf2_ros/buffer.hpp"
 #include "tf2_ros/create_timer_interface.hpp"
@@ -140,6 +158,15 @@ private:
   {
     callback(timer_handle);
   }
+};
+
+// Exposes the internal transformable request API for testing.
+class TransformableBuffer : public tf2_ros::Buffer
+{
+public:
+  using tf2_ros::Buffer::Buffer;
+  using tf2_ros::Buffer::TransformableRequestResult;
+  using tf2_ros::Buffer::addTransformableRequest;
 };
 
 TEST(test_buffer, construct_with_null_clock)
@@ -476,6 +503,36 @@ TEST(test_buffer, wait_for_transform_timeout)
 }
 
 // Regression test for https://github.com/ros2/geometry2/issues/141
+TEST(test_buffer, cancel_only_affects_its_own_request)
+{
+  rclcpp::Clock::SharedPtr clock = std::make_shared<rclcpp::Clock>(RCL_SYSTEM_TIME);
+  tf2_ros::Buffer buffer(clock);
+  // Silence error about dedicated thread's being necessary
+  buffer.setUsingDedicatedThread(true);
+  auto mock_create_timer = std::make_shared<MockCreateTimer>();
+  buffer.setCreateTimerInterface(mock_create_timer);
+
+  int cancelled_calls = 0;
+  int other_calls = 0;
+  auto cancelled = buffer.waitForTransform(
+    "foo", "bar", tf2::TimePointZero, tf2::durationFromSec(1.0),
+    [&cancelled_calls](const tf2_ros::TransformStampedFuture &) {++cancelled_calls;});
+  buffer.waitForTransform(
+    "baz", "qux", tf2::TimePointZero, tf2::durationFromSec(1.0),
+    [&other_calls](const tf2_ros::TransformStampedFuture &) {++other_calls;});
+
+  buffer.cancel(cancelled);
+  mock_create_timer->execute_timers();
+
+  EXPECT_EQ(cancelled_calls, 0);
+  EXPECT_EQ(other_calls, 1);
+
+  // The mock keeps removed timers, so drop them to release the cancelled request
+  mock_create_timer->timer_to_callback_map_.clear();
+  ASSERT_EQ(cancelled.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+  EXPECT_THROW(cancelled.get(), tf2::TransformException);
+}
+
 TEST(test_buffer, wait_for_transform_race)
 {
   rclcpp::Clock::SharedPtr clock = std::make_shared<rclcpp::Clock>(RCL_SYSTEM_TIME);
@@ -522,6 +579,58 @@ TEST(test_buffer, wait_for_transform_race)
   status = future.wait_for(std::chrono::milliseconds(1));
   EXPECT_EQ(status, std::future_status::ready);
   EXPECT_FALSE(callback_timeout);
+}
+
+// The buffer can be cleared (e.g. on a time jump backwards) right after a
+// transform becomes available.  waitForTransform must still deliver the
+// transform that made the request ready, rather than looking it up again.
+TEST(test_buffer, wait_for_transform_buffer_cleared_after_ready)
+{
+  rclcpp::Clock::SharedPtr clock = std::make_shared<rclcpp::Clock>(RCL_SYSTEM_TIME);
+  TransformableBuffer buffer(clock);
+  buffer.setUsingDedicatedThread(true);
+  auto mock_create_timer = std::make_shared<MockCreateTimer>();
+  buffer.setCreateTimerInterface(mock_create_timer);
+
+  const tf2::TimePoint time_point = tf2::timeFromSec(1.0);
+  const std::string target_frame = "foo";
+  const std::string source_frame = "bar";
+
+  // This request is registered first, so its callback runs before the
+  // waitForTransform callback and clears the buffer in between.
+  auto clear_cb =
+    [&buffer](
+    tf2::TransformableRequestHandle, const TransformableBuffer::TransformableRequestResult &)
+    {
+      buffer.clear();
+    };
+  ASSERT_TRUE(
+    std::holds_alternative<tf2::TransformableRequestHandle>(
+      buffer.addTransformableRequest(clear_cb, target_frame, source_frame, time_point)));
+
+  geometry_msgs::msg::TransformStamped transform_callback_result;
+  auto future = buffer.waitForTransform(
+    target_frame, source_frame, time_point, tf2::durationFromSec(1.0),
+    [&transform_callback_result](const tf2_ros::TransformStampedFuture & future)
+    {
+      transform_callback_result = future.get();
+    });
+
+  geometry_msgs::msg::TransformStamped transform;
+  transform.header.frame_id = target_frame;
+  transform.header.stamp.sec = 1;
+  transform.child_frame_id = source_frame;
+  transform.transform.translation.x = 1.0;
+  transform.transform.rotation.w = 1.0;
+  EXPECT_NO_THROW(buffer.setTransform(transform, "unittest"));
+
+  EXPECT_FALSE(buffer.canTransform(target_frame, source_frame, time_point));
+  ASSERT_EQ(future.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+  auto transform_result = future.get();
+  EXPECT_EQ(transform_result.child_frame_id, source_frame);
+  EXPECT_DOUBLE_EQ(transform_result.transform.translation.x, 1.0);
+  EXPECT_EQ(transform_callback_result.child_frame_id, source_frame);
+  EXPECT_DOUBLE_EQ(transform_callback_result.transform.translation.x, 1.0);
 }
 
 TEST(test_buffer, timer_ros_wait_for_transform_race)
@@ -616,6 +725,108 @@ TEST(test_buffer, wait_for_transform_race_during_setup)
     ASSERT_FALSE(callback_timeout) << "Failed at iteration " << i;
   }
 }
+
+
+// Reproduces the ABBA deadlock:
+//
+//   Thread A – waitForTransform:
+//     holds timer_to_request_map_mutex_
+//       -> BufferCore::addTransformableRequest
+//         -> waits for transformable_requests_mutex_
+//
+//   Thread B – setTransform -> testTransformableRequests:
+//     holds transformable_requests_mutex_
+//       -> waitForTransform ready-callback
+//         -> waits for timer_to_request_map_mutex_
+
+TEST(test_buffer, wait_for_transform_does_not_deadlock_with_set_transform)
+{
+  rclcpp::Clock::SharedPtr clock = std::make_shared<rclcpp::Clock>(RCL_SYSTEM_TIME);
+  TransformableBuffer buffer(clock);
+  buffer.setUsingDedicatedThread(true);
+  auto mock_create_timer = std::make_shared<MockCreateTimer>();
+  buffer.setCreateTimerInterface(mock_create_timer);
+
+  const tf2::TimePoint time_point = tf2::timeFromSec(1.0);
+  const std::string target_frame = "foo";
+  const std::string source_frame = "bar";
+
+  std::promise<void> in_transformable_callback;
+  std::promise<void> waiter_finished;
+  auto waiter_finished_future = waiter_finished.get_future();
+  std::thread waiter_thread;
+
+  // First request becomes ready together with the waitForTransform below. While
+  // testTransformableRequests still holds transformable_requests_mutex_,
+  // this callback starts a concurrent waitForTransform that takes
+  // timer_to_request_map_mutex_ and then blocks in addTransformableRequest.
+  auto gate_cb =
+    [&buffer, &in_transformable_callback, &waiter_thread, &waiter_finished, time_point,
+      target_frame](
+    tf2::TransformableRequestHandle, const TransformableBuffer::TransformableRequestResult &)
+    {
+      waiter_thread = std::thread(
+        [&buffer, &in_transformable_callback, &waiter_finished, time_point, target_frame]()
+        {
+          // Wait until the gate callback is running so addTransformableRequest
+          // contends with testTransformableRequests.
+          in_transformable_callback.get_future().wait();
+          buffer.waitForTransform(
+            target_frame, "other", time_point, tf2::durationFromSec(1.0),
+            [](const tf2_ros::TransformStampedFuture &) {});
+          waiter_finished.set_value();
+        });
+      in_transformable_callback.set_value();
+      // Give the waiter time to enter waitForTransform.
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    };
+
+  ASSERT_TRUE(
+    std::holds_alternative<tf2::TransformableRequestHandle>(
+      buffer.addTransformableRequest(gate_cb, target_frame, source_frame, time_point)));
+
+  bool wait_callback_called = false;
+  auto future = buffer.waitForTransform(
+    target_frame, source_frame, time_point, tf2::durationFromSec(1.0),
+    [&wait_callback_called](const tf2_ros::TransformStampedFuture &) {
+      wait_callback_called = true;
+    });
+
+  geometry_msgs::msg::TransformStamped transform;
+  transform.header.frame_id = target_frame;
+  transform.header.stamp.sec = 1;
+  transform.child_frame_id = source_frame;
+  transform.transform.rotation.w = 1.0;
+
+  std::promise<void> set_transform_done;
+  std::thread setter([&buffer, &transform, &set_transform_done]() {
+      EXPECT_TRUE(buffer.setTransform(transform, "unittest"));
+      set_transform_done.set_value();
+    });
+
+  const auto set_status = set_transform_done.get_future().wait_for(std::chrono::seconds(5));
+  EXPECT_EQ(set_status, std::future_status::ready) <<
+    "Deadlock between waitForTransform (timer_to_request_map_mutex_ -> "
+    "transformable_requests_mutex_) and testTransformableRequests "
+    "(transformable_requests_mutex_ -> timer_to_request_map_mutex_). ";
+  if (set_status != std::future_status::ready) {
+    // Threads still hold the two mutexes; abort so gtest does not hang on join.
+    std::_Exit(1);
+  }
+
+  setter.join();
+  ASSERT_TRUE(waiter_thread.joinable());
+  const auto waiter_status = waiter_finished_future.wait_for(std::chrono::seconds(1));
+  EXPECT_EQ(waiter_status, std::future_status::ready);
+  if (waiter_status != std::future_status::ready) {
+    std::_Exit(1);
+  }
+  waiter_thread.join();
+
+  EXPECT_TRUE(wait_callback_called);
+  EXPECT_EQ(future.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+}
+
 
 int main(int argc, char ** argv)
 {
